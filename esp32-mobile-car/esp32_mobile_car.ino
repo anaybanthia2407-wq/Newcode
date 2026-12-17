@@ -51,9 +51,10 @@ const bool LEFT_INVERT  = false;
 const bool RIGHT_INVERT = false;
 
 // Tuning
-const uint32_t PWM_FREQ     = 1000; // Hz. L298N: 1-5 kHz. TB6612FNG: up to 20 kHz (silent)
+const uint32_t PWM_FREQ     = 500;  // Hz. L298N: 500 Hz gives the most torque. TB6612FNG: up to 20 kHz (silent)
 const uint8_t  PWM_RES      = 8;    // bits -> duty 0..255
 const int      MIN_DUTY     = 110;  // below this the motors only hum. 4WD: 110-130, 2WD: ~90
+const uint32_t KICK_MS      = 150;  // full power for this long when starting from stop (0 = off)
 const int      DEADZONE     = 8;    // joystick % ignored around the centre
 const int      RAMP_UP      = 10;   // duty change per tick when speeding up
 const int      RAMP_DOWN    = 25;   // duty change per tick when slowing down
@@ -70,12 +71,13 @@ struct Motor {
   bool invert;
   int current;        // signed duty actually applied (-255..255)
   int target;         // signed duty requested     (-255..255)
+  uint32_t kickUntil; // non-zero while the start-up kick is running
 };
 
-Motor leftMotor  = {PIN_ENA, PIN_IN1, PIN_IN2, 0, LEFT_INVERT,  0, 0};
-Motor rightMotor = {PIN_ENB, PIN_IN3, PIN_IN4, 1, RIGHT_INVERT, 0, 0};
+Motor leftMotor  = {PIN_ENA, PIN_IN1, PIN_IN2, 0, LEFT_INVERT,  0, 0, 0};
+Motor rightMotor = {PIN_ENB, PIN_IN3, PIN_IN4, 1, RIGHT_INVERT, 0, 0, 0};
 
-int      maxDuty        = 204;  // set from the speed slider (default 80%)
+int      maxDuty        = 255;  // set from the speed slider (default 100%)
 uint32_t lastCmdMs      = 0;
 uint32_t lastRampMs     = 0;
 uint32_t brakeUntilMs   = 0;
@@ -147,6 +149,7 @@ void stopAll() {
 void emergencyStop() {
   stopAll();
   leftMotor.current = rightMotor.current = 0;
+  leftMotor.kickUntil = rightMotor.kickUntil = 0;
   brakeMotor(leftMotor);
   brakeMotor(rightMotor);
   brakeUntilMs = millis() + BRAKE_MS;
@@ -185,12 +188,24 @@ void setDrive(int x, int y) {
 }
 
 // Move `current` toward `target` gradually; slowing down is faster than speeding up.
-void rampMotor(Motor& m) {
+// Starting from stop, the motor gets a short full-power kick to break free.
+void rampMotor(Motor& m, uint32_t now) {
+  if (m.kickUntil) {
+    bool cancel = (m.target == 0) || ((m.target > 0) != (m.current > 0));
+    if (!cancel && (int32_t)(now - m.kickUntil) < 0) return;  // still kicking
+    m.kickUntil = 0;
+    applyMotor(m, m.current);   // drop back to the normal speed
+  }
   if (m.current == m.target) return;
   if (m.current == 0) {         // skip the dead band where the motor only hums
     int jump = min(MIN_DUTY, abs(m.target));
     m.current = m.target > 0 ? jump : -jump;
-    applyMotor(m, m.current);
+    if (KICK_MS > 0) {
+      applyMotor(m, m.current > 0 ? 255 : -255);
+      m.kickUntil = (now + KICK_MS) | 1;    // never 0
+    } else {
+      applyMotor(m, m.current);
+    }
     return;
   }
   bool slowingDown = (m.target == 0) ||
@@ -205,16 +220,17 @@ void rampMotor(Motor& m) {
 
 // Serial Monitor test: each side forward then backward, no phone needed.
 void motorTest() {
-  Serial.println("Motor test: LEFT forward");
-  applyMotor(leftMotor, 200);  delay(1000); applyMotor(leftMotor, 0);  delay(300);
+  Serial.println("Motor test (full power): LEFT forward");
+  applyMotor(leftMotor, 255);  delay(1000); applyMotor(leftMotor, 0);  delay(300);
   Serial.println("Motor test: LEFT backward");
-  applyMotor(leftMotor, -200); delay(1000); applyMotor(leftMotor, 0);  delay(300);
+  applyMotor(leftMotor, -255); delay(1000); applyMotor(leftMotor, 0);  delay(300);
   Serial.println("Motor test: RIGHT forward");
-  applyMotor(rightMotor, 200);  delay(1000); applyMotor(rightMotor, 0); delay(300);
+  applyMotor(rightMotor, 255);  delay(1000); applyMotor(rightMotor, 0); delay(300);
   Serial.println("Motor test: RIGHT backward");
-  applyMotor(rightMotor, -200); delay(1000); applyMotor(rightMotor, 0);
+  applyMotor(rightMotor, -255); delay(1000); applyMotor(rightMotor, 0);
   leftMotor.current = leftMotor.target = 0;
   rightMotor.current = rightMotor.target = 0;
+  leftMotor.kickUntil = rightMotor.kickUntil = 0;
   Serial.println("Motor test done");
 }
 
@@ -248,8 +264,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div id="motors">Left 0 &nbsp;|&nbsp; Right 0</div>
     <div id="help" class="note" hidden>Check: phone is on <b>ESP32-Car</b> Wi-Fi, <b>mobile data is OFF</b>, and the car is switched on. Then reload this page.</div>
     <div id="warn" class="note" hidden></div>
-    <label>Max speed: <span id="spdv">80</span>%</label>
-    <input id="spd" type="range" min="30" max="100" value="80">
+    <label>Max speed: <span id="spdv">100</span>%</label>
+    <input id="spd" type="range" min="30" max="100" value="100">
     <button id="stop">STOP</button>
   </div>
 </div>
@@ -413,8 +429,8 @@ void loop() {
   }
   if (!braking && now - lastRampMs >= RAMP_TICK_MS) {
     lastRampMs = now;
-    rampMotor(leftMotor);
-    rampMotor(rightMotor);
+    rampMotor(leftMotor, now);
+    rampMotor(rightMotor, now);
   }
 
   // Status LED: solid = phone is sending commands, blinking = waiting

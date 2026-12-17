@@ -131,6 +131,22 @@ The on-board blue LED (GPIO2) needs no wiring. It blinks while waiting and stays
 - **The wheels hum but don't turn:** raise `MIN_DUTY` (try 130) and move the speed slider to 100%.
 - **Only one side spins:** check that side's ENx and INx wires.
 
+## Motors hum but the car doesn't move
+
+The motors are getting the signal but not enough power. The buck converter only powers the ESP32, so it isn't the cause: if the page says "Connected", it's working.
+
+1. **Lift the car so the wheels are off the ground** and push the joystick forward.
+   - **One wheel spins backwards** while its partner on the same side spins forwards: the two are fighting. Swap that motor's two wires at OUT1/OUT2 or OUT3/OUT4.
+   - **The wheels spin in the air but not on the floor:** not enough power for 4-wheel skid steering. Go to step 2.
+   - **They only hum, even in the air:** go to step 2.
+2. **Check where L298N +12V gets its power.** It must come from the **battery switch**, not from the buck converter's 5 V output.
+3. **Measure the battery** with a multimeter on the L298N **+12V** and **GND** terminals:
+   - Idle: 2 charged 18650s read **7.4–8.4 V**. Below 7 V, charge them.
+   - **While holding the joystick forward:** if the reading falls below about **6.5 V**, the cells can't supply enough current. That's common with cheap or fake "9800 mAh" cells. Use genuine high-drain cells.
+4. **Measure the motor output** on **OUT1 and OUT2** while holding the joystick fully forward, with the slider at 100%. You want **5 V or more**. The L298N loses about 2–3 V. If you only get 3–4 V even though the battery stays above 7 V, use **3 × 18650 (11.1 V)** with a 3-cell holder, and keep the speed slider around 70% so the TT motors aren't overdriven.
+
+The code helps too: every start from standstill gets a 150 ms full-power kick (`KICK_MS`), and the default speed is 100%. If the wheels still only hum at low speed, raise `MIN_DUTY` to 130–150.
+
 ## Tuning and troubleshooting
 
 | Symptom | Fix |
@@ -141,7 +157,7 @@ The on-board blue LED (GPIO2) needs no wiring. It blinks while waiting and stays
 | Turning is too twitchy | Lower the speed slider, or scale `x` in `setDrive()` (e.g. `x = x * 60 / 100`). |
 | Page loads but says "No response from car" | Make sure you opened `http://` (not `https://`), the phone is still on the car's Wi-Fi, and mobile data is off. |
 | One motor doesn't move | Check the ENA/ENB jumper caps are removed and the wires go to the right GPIOs. Make sure GND is common. |
-| Whining noise from motors | Normal at 1 kHz PWM on an L298N. With a TB6612FNG, set `PWM_FREQ = 20000` for silent drive. |
+| Whining noise from motors while they turn | Normal PWM sound on an L298N (500 Hz by default). With a TB6612FNG, set `PWM_FREQ = 20000` for silent drive. |
 
 ## Suggestions to make it better
 
