@@ -106,8 +106,17 @@ The on-board blue LED (GPIO2) needs no wiring. It blinks while waiting and stays
 ## Car doesn't move? Find the problem in 3 steps
 
 **1. Look at the status on the phone page.**
-- **"No response from car"**: the phone isn't reaching the ESP32. Check the phone is still on the `ESP32-Car` Wi-Fi, turn off mobile data, and reload `http://192.168.4.1`.
 - **"Connected"**: Wi-Fi is fine. Go to step 2.
+- **"Car restarted (reason: brownout)"**: the ESP32 resets when the motors start because the voltage dips. Charge the batteries, check the buck converter is set to 5.0 V, and fit the 1000 µF capacitor.
+- **"No response from car"**: the phone isn't reaching the ESP32. Work through these:
+  1. **Turn off mobile data** before joining `ESP32-Car`. When Android says *"This network has no internet access"*, tap **Yes / Stay connected** (tick *Don't ask again*). Otherwise Android silently switches back to mobile data a few seconds after the page loads.
+  2. On Samsung phones, turn off **Settings → Connections → Wi-Fi → Intelligent Wi-Fi → Switch to mobile data** (other brands call this *Adaptive Wi-Fi* or *Wi-Fi+*).
+  3. **Watch the ESP32's blue LED.** It blinks while waiting and stays on while commands arrive. If it goes out and the phone drops off the Wi-Fi when you push the joystick, the ESP32 is restarting: that's a power problem (see "brownout" above).
+  4. **Test with only USB power** (battery off, VIN wire unplugged). If the page now says "Connected", the Wi-Fi side works and the problem is power when the motors run.
+  5. **Open Serial Monitor (115200 baud)** and look for:
+     - `Last restart reason: brownout`: the voltage dipped (power problem)
+     - `Phones connected to ESP32-Car: 0`: the phone left the hotspot (phone setting)
+     - `Receiving commands from phone`: commands are arriving
 
 **2. Push the joystick up and watch "Left / Right".**
 - **The numbers change** (e.g. `Left 204 | Right 204`) but the wheels don't turn: the ESP32 is sending the right signals, so the problem is wiring or power. Go to step 3.

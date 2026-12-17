@@ -21,12 +21,16 @@
     - The phone page shows "Left / Right" motor values sent back by the car.
       If they change when you move the joystick but the wheels don't turn,
       the problem is wiring or power, not Wi-Fi.
-    - Open Serial Monitor (115200 baud). Every drive change is printed.
-      Type  t  and press Enter to run a motor test without the phone.
+    - If the car resets (usually a power dip when the motors start), the
+      page shows "Car restarted" with the reason.
+    - Open Serial Monitor (115200 baud). It prints why the ESP32 last
+      restarted, when a phone joins or leaves the hotspot, and every drive
+      change. Type  t  and press Enter to run a motor test without the phone.
 */
 
 #include <WiFi.h>
 #include <WebServer.h>
+#include <esp_system.h>
 
 // ======================= USER SETTINGS =======================
 const char* AP_SSID = "ESP32-Car";
@@ -76,6 +80,24 @@ uint32_t lastCmdMs      = 0;
 uint32_t lastRampMs     = 0;
 uint32_t brakeUntilMs   = 0;
 bool     failsafeActive = true;
+int      lastStations   = -1;
+uint32_t lastStationChk = 0;
+const char* resetReason = "power-on";
+
+// Why did the ESP32 last restart? "brownout" = the supply voltage dipped.
+const char* getResetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "power-on";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_PANIC:    return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "watchdog";
+    case ESP_RST_SW:       return "software";
+    case ESP_RST_EXT:      return "reset-button";
+    default:               return "other";
+  }
+}
 
 // ---------------- PWM helpers (core 2.x and 3.x) ----------------
 void pwmAttach(const Motor& m) {
@@ -216,6 +238,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   #motors{font-size:14px;color:#9aa3b5;text-align:center;font-variant-numeric:tabular-nums}
   label{font-size:14px;color:#9aa3b5}
   input[type=range]{width:100%;accent-color:#4f8cff;touch-action:none}
+  .note{font-size:13px;line-height:1.4;padding:8px 10px;border-radius:10px;background:#3a2f16;color:#f3cf7a}
   #stop{font-size:20px;font-weight:700;padding:18px;border:0;border-radius:12px;background:#d33b3b;color:#fff;touch-action:none}
 </style></head><body>
 <div class="wrap">
@@ -223,13 +246,15 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <div class="panel">
     <div id="status" class="status">Connecting...</div>
     <div id="motors">Left 0 &nbsp;|&nbsp; Right 0</div>
+    <div id="help" class="note" hidden>Check: phone is on <b>ESP32-Car</b> Wi-Fi, <b>mobile data is OFF</b>, and the car is switched on. Then reload this page.</div>
+    <div id="warn" class="note" hidden></div>
     <label>Max speed: <span id="spdv">80</span>%</label>
     <input id="spd" type="range" min="30" max="100" value="80">
     <button id="stop">STOP</button>
   </div>
 </div>
 <script>
-let jx=0, jy=0, active=null, busy=false, fails=0;
+let jx=0, jy=0, active=null, busy=false, lastOk=0, lastUp=-1, restarts=0;
 const $=id=>document.getElementById(id);
 const joy=$('joy'), knob=$('knob'), st=$('status'), spd=$('spd');
 
@@ -253,17 +278,26 @@ joy.addEventListener('pointermove',e=>{ if(e.pointerId===active) moveJoy(e); });
 async function tick(){
   if(busy) return;
   busy=true;
-  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),500);
+  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),1500);
   try{
     const res=await fetch('/drive?x='+jx+'&y='+jy+'&s='+spd.value,{cache:'no-store',signal:ctl.signal});
-    const t=(await res.text()).split(',');   // "left,right"
+    const t=(await res.text()).split(',');   // "left,right,uptimeSeconds,lastResetReason"
     $('motors').innerHTML='Left '+t[0]+' &nbsp;|&nbsp; Right '+t[1];
-    st.textContent='Connected'; st.className='status ok'; fails=0;
+    st.textContent='Connected'; st.className='status ok'; lastOk=Date.now(); $('help').hidden=true;
+    const up=+t[2], why=t[3];
+    if((lastUp>=0 && up<lastUp) || (lastUp<0 && why==='brownout' && up<120)){
+      restarts++;
+      const w=$('warn'); w.hidden=false;
+      w.innerHTML='Car restarted'+(restarts>1?' '+restarts+' times':'')+' (reason: <b>'+why+'</b>). '+
+        (why==='brownout'?'The battery voltage dipped when the motors started: charge the batteries and check the buck converter and the 1000 &micro;F capacitor.':'');
+    }
+    lastUp=up;
   }catch(e){
-    if(++fails>2){ st.textContent='No response from car'; st.className='status'; }
   }finally{ clearTimeout(timer); busy=false; }
 }
-setInterval(tick,70);
+setInterval(tick,80);
+// No reply for 2 seconds -> show the problem
+setInterval(()=>{ if(Date.now()-lastOk>2000){ st.textContent='No response from car'; st.className='status'; $('help').hidden=false; } },500);
 
 // ---- Controls ----
 spd.addEventListener('input',e=>{ $('spdv').textContent=e.target.value; });
@@ -290,8 +324,9 @@ void handleDrive() {
   if (brakeUntilMs == 0) {
     setDrive(http.arg("x").toInt(), http.arg("y").toInt());
   }
-  char reply[24];
-  snprintf(reply, sizeof(reply), "%d,%d", leftMotor.target, rightMotor.target);
+  char reply[48];
+  snprintf(reply, sizeof(reply), "%d,%d,%lu,%s", leftMotor.target, rightMotor.target,
+           (unsigned long)(millis() / 1000), resetReason);
   http.sendHeader("Cache-Control", "no-store");
   http.send(200, "text/plain", reply);
 }
@@ -299,12 +334,15 @@ void handleDrive() {
 void handleStop() {
   lastCmdMs = millis();
   emergencyStop();
-  http.send(200, "text/plain", "0,0");
+  char reply[48];
+  snprintf(reply, sizeof(reply), "0,0,%lu,%s", (unsigned long)(millis() / 1000), resetReason);
+  http.send(200, "text/plain", reply);
 }
 
 // ---------------- Setup / loop ----------------
 void setup() {
   Serial.begin(115200);
+  resetReason = getResetReason();
 
   int outputs[] = {PIN_IN1, PIN_IN2, PIN_IN3, PIN_IN4, PIN_STATUS_LED};
   for (int p : outputs) {
@@ -321,11 +359,16 @@ void setup() {
   WiFi.setSleep(false);            // lower, steadier latency
   Serial.printf("\nWi-Fi: %s  password: %s\nOpen http://%s\n",
                 AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
+  Serial.printf("Last restart reason: %s\n", resetReason);
+  if (strcmp(resetReason, "brownout") == 0) {
+    Serial.println("WARNING: brownout = supply voltage dipped. Check battery, buck converter and capacitor.");
+  }
   Serial.println("Type t + Enter in Serial Monitor to test the motors.");
 
   http.on("/", handleRoot);
   http.on("/drive", handleDrive);
   http.on("/stop", handleStop);
+  http.on("/favicon.ico", []() { http.send(204); });
   http.onNotFound(handleRoot);
   http.begin();
 }
@@ -340,11 +383,23 @@ void loop() {
 
   uint32_t now = millis();
 
+  // Report phones joining/leaving the hotspot
+  if (now - lastStationChk >= 1000) {
+    lastStationChk = now;
+    int n = WiFi.softAPgetStationNum();
+    if (n != lastStations) {
+      Serial.printf("Phones connected to %s: %d\n", AP_SSID, n);
+      lastStations = n;
+    }
+  }
+
   // Failsafe: no command recently -> stop
   bool timedOut = (now - lastCmdMs > FAILSAFE_MS);
   if (timedOut && !failsafeActive) {
     stopAll();
-    Serial.println("Failsafe: no signal, stopping");
+    Serial.println("Failsafe: no commands from phone, stopping");
+  } else if (!timedOut && failsafeActive) {
+    Serial.println("Receiving commands from phone");
   }
   failsafeActive = timedOut;
 
