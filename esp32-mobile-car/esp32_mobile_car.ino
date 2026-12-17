@@ -315,7 +315,7 @@ void handleRoot() {
 }
 
 // /drive?x=..&y=..&s=..   x,y: -100..100   s: max speed % (30..100)
-// Replies "left,right" with the motor duty values (-255..255).
+// Replies "left,right,uptimeSeconds,lastResetReason" (motor duty -255..255).
 void handleDrive() {
   lastCmdMs = millis();
   if (http.hasArg("s")) {
