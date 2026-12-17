@@ -8,8 +8,7 @@
   Drive: 4WD - the two left motors are wired in parallel to OUT1/OUT2 and
   the two right motors in parallel to OUT3/OUT4 (also works as 2WD).
   Motor driver: L298N (default) or TB6612FNG - same pin logic.
-  Library needed: "WebSockets" by Markus Sattler (Arduino Library Manager).
-  Works with ESP32 Arduino core 2.x and 3.x.
+  No extra libraries needed. Works with ESP32 Arduino core 2.x and 3.x.
 
   Safety features:
     - Failsafe: motors stop if no command arrives for FAILSAFE_MS
@@ -17,11 +16,17 @@
     - Acceleration ramp: protects the gearbox and avoids current spikes
       that can brown-out/reset the ESP32.
     - Emergency STOP button with active braking.
+
+  Troubleshooting:
+    - The phone page shows "Left / Right" motor values sent back by the car.
+      If they change when you move the joystick but the wheels don't turn,
+      the problem is wiring or power, not Wi-Fi.
+    - Open Serial Monitor (115200 baud). Every drive change is printed.
+      Type  t  and press Enter to run a motor test without the phone.
 */
 
 #include <WiFi.h>
 #include <WebServer.h>
-#include <WebSocketsServer.h>   // "WebSockets" by Markus Sattler
 
 // ======================= USER SETTINGS =======================
 const char* AP_SSID = "ESP32-Car";
@@ -35,29 +40,25 @@ const int PIN_IN3 = 26;   // Right motor direction A
 const int PIN_IN4 = 27;   // Right motor direction B
 const int PIN_ENB = 13;   // Right motor speed (PWM)
 
-// Extras (optional - leave unconnected if not used)
-const int PIN_STATUS_LED = 2;   // on-board blue LED
-const int PIN_HEADLIGHTS = 4;   // LED(s) through 220 ohm resistor
-const int PIN_HORN       = 23;  // active buzzer (5V types via a transistor)
+const int PIN_STATUS_LED = 2;   // on-board blue LED (no wiring needed)
 
-// Flip these if a motor spins the wrong way (or swap its two wires)
+// Flip these if a side drives the wrong way (or swap its motor wires)
 const bool LEFT_INVERT  = false;
 const bool RIGHT_INVERT = false;
 
 // Tuning
-const uint32_t PWM_FREQ    = 1000;  // Hz. L298N: 1-5 kHz. TB6612FNG: up to 20 kHz (silent)
-const uint8_t  PWM_RES     = 8;     // bits -> duty 0..255
-const int      MIN_DUTY    = 110;   // below this the motors only hum. 4WD: 110-130, 2WD: ~90
-const int      DEADZONE    = 8;     // joystick % ignored around the centre
-const int      RAMP_UP     = 10;    // duty change per tick when speeding up
-const int      RAMP_DOWN   = 25;    // duty change per tick when slowing down
+const uint32_t PWM_FREQ     = 1000; // Hz. L298N: 1-5 kHz. TB6612FNG: up to 20 kHz (silent)
+const uint8_t  PWM_RES      = 8;    // bits -> duty 0..255
+const int      MIN_DUTY     = 110;  // below this the motors only hum. 4WD: 110-130, 2WD: ~90
+const int      DEADZONE     = 8;    // joystick % ignored around the centre
+const int      RAMP_UP      = 10;   // duty change per tick when speeding up
+const int      RAMP_DOWN    = 25;   // duty change per tick when slowing down
 const uint32_t RAMP_TICK_MS = 10;
-const uint32_t FAILSAFE_MS = 600;   // stop if no command for this long
-const uint32_t BRAKE_MS    = 300;   // how long the emergency brake is held
+const uint32_t FAILSAFE_MS  = 800;  // stop if no command for this long
+const uint32_t BRAKE_MS     = 300;  // how long the emergency brake is held
 // =============================================================
 
-WebServer        http(80);
-WebSocketsServer ws(81);
+WebServer http(80);
 
 struct Motor {
   int en, inA, inB;
@@ -70,11 +71,10 @@ struct Motor {
 Motor leftMotor  = {PIN_ENA, PIN_IN1, PIN_IN2, 0, LEFT_INVERT,  0, 0};
 Motor rightMotor = {PIN_ENB, PIN_IN3, PIN_IN4, 1, RIGHT_INVERT, 0, 0};
 
-int      maxDuty      = 180;  // set from the speed slider (default ~70%)
-uint32_t lastCmdMs    = 0;
-uint32_t lastRampMs   = 0;
-uint32_t brakeUntilMs = 0;
-uint8_t  clientCount  = 0;
+int      maxDuty        = 204;  // set from the speed slider (default 80%)
+uint32_t lastCmdMs      = 0;
+uint32_t lastRampMs     = 0;
+uint32_t brakeUntilMs   = 0;
 bool     failsafeActive = true;
 
 // ---------------- PWM helpers (core 2.x and 3.x) ----------------
@@ -128,7 +128,6 @@ void emergencyStop() {
   brakeMotor(leftMotor);
   brakeMotor(rightMotor);
   brakeUntilMs = millis() + BRAKE_MS;
-  digitalWrite(PIN_HORN, LOW);
   Serial.println("EMERGENCY STOP");
 }
 
@@ -154,8 +153,13 @@ void setDrive(int x, int y) {
     l = l * 100 / biggest;
     r = r * 100 / biggest;
   }
-  leftMotor.target  = pctToDuty(l);
-  rightMotor.target = pctToDuty(r);
+  int newLeft  = pctToDuty(l);
+  int newRight = pctToDuty(r);
+  if (newLeft != leftMotor.target || newRight != rightMotor.target) {
+    Serial.printf("Drive x=%d y=%d -> left=%d right=%d\n", x, y, newLeft, newRight);
+  }
+  leftMotor.target  = newLeft;
+  rightMotor.target = newRight;
 }
 
 // Move `current` toward `target` gradually; slowing down is faster than speeding up.
@@ -177,6 +181,21 @@ void rampMotor(Motor& m) {
   applyMotor(m, m.current);
 }
 
+// Serial Monitor test: each side forward then backward, no phone needed.
+void motorTest() {
+  Serial.println("Motor test: LEFT forward");
+  applyMotor(leftMotor, 200);  delay(1000); applyMotor(leftMotor, 0);  delay(300);
+  Serial.println("Motor test: LEFT backward");
+  applyMotor(leftMotor, -200); delay(1000); applyMotor(leftMotor, 0);  delay(300);
+  Serial.println("Motor test: RIGHT forward");
+  applyMotor(rightMotor, 200);  delay(1000); applyMotor(rightMotor, 0); delay(300);
+  Serial.println("Motor test: RIGHT backward");
+  applyMotor(rightMotor, -200); delay(1000); applyMotor(rightMotor, 0);
+  leftMotor.current = leftMotor.target = 0;
+  rightMotor.current = rightMotor.target = 0;
+  Serial.println("Motor test done");
+}
+
 // ---------------- Web page (served from flash) ----------------
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html><head>
@@ -194,43 +213,25 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   .panel{display:flex;flex-direction:column;gap:12px;min-width:200px}
   .status{font-size:14px;padding:6px 10px;border-radius:999px;background:#3a1f24;color:#ff8a8a;text-align:center}
   .status.ok{background:#1d3324;color:#7be29a}
+  #motors{font-size:14px;color:#9aa3b5;text-align:center;font-variant-numeric:tabular-nums}
   label{font-size:14px;color:#9aa3b5}
   input[type=range]{width:100%;accent-color:#4f8cff;touch-action:none}
-  .row{display:flex;gap:10px}
-  button{flex:1;font-size:17px;padding:14px;border:0;border-radius:12px;background:#2a3040;color:#e8eaf0;touch-action:none}
-  button.on{background:#e0b341;color:#1a1a1a}
-  #stop{background:#d33b3b;font-weight:700;font-size:20px;padding:18px}
-  #info{font-size:12px;color:#6c7486;text-align:center}
+  #stop{font-size:20px;font-weight:700;padding:18px;border:0;border-radius:12px;background:#d33b3b;color:#fff;touch-action:none}
 </style></head><body>
 <div class="wrap">
   <div id="joy"><div id="knob"></div></div>
   <div class="panel">
     <div id="status" class="status">Connecting...</div>
-    <label>Max speed: <span id="spdv">70</span>%</label>
-    <input id="spd" type="range" min="30" max="100" value="70">
-    <div class="row">
-      <button id="lights">Lights</button>
-      <button id="horn">Horn</button>
-    </div>
+    <div id="motors">Left 0 &nbsp;|&nbsp; Right 0</div>
+    <label>Max speed: <span id="spdv">80</span>%</label>
+    <input id="spd" type="range" min="30" max="100" value="80">
     <button id="stop">STOP</button>
-    <div id="info">Keyboard: WASD / arrow keys, Space = stop</div>
   </div>
 </div>
 <script>
-let ws, jx=0, jy=0, active=null, lights=false;
+let jx=0, jy=0, active=null, busy=false, fails=0;
 const $=id=>document.getElementById(id);
-const joy=$('joy'), knob=$('knob'), st=$('status');
-
-function send(m){ if(ws && ws.readyState===1) ws.send(m); }
-function connect(){
-  ws=new WebSocket('ws://'+location.hostname+':81/');
-  ws.onopen=()=>{ st.textContent='Connected'; st.className='status ok';
-                  send('S,'+$('spd').value); send('L,'+(lights?1:0)); };
-  ws.onclose=()=>{ st.textContent='Disconnected - retrying...'; st.className='status';
-                   setTimeout(connect,1000); };
-  ws.onerror=()=>ws.close();
-}
-connect();
+const joy=$('joy'), knob=$('knob'), st=$('status'), spd=$('spd');
 
 // ---- Joystick ----
 function setKnob(dx,dy){ knob.style.transform='translate('+dx+'px,'+dy+'px)'; }
@@ -248,95 +249,64 @@ joy.addEventListener('pointermove',e=>{ if(e.pointerId===active) moveJoy(e); });
 ['pointerup','pointercancel','lostpointercapture'].forEach(t=>
   joy.addEventListener(t,e=>{ if(e.pointerId===active) releaseJoy(); }));
 
-// ---- Keyboard (laptop) ----
-const keys=new Set();
-addEventListener('keydown',e=>{ if(e.key===' ') doStop(); keys.add(e.key.toLowerCase()); });
-addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
-function keyAxis(){
-  const k=n=>n.some(x=>keys.has(x));
-  return [(k(['d','arrowright'])?100:0)-(k(['a','arrowleft'])?100:0),
-          (k(['w','arrowup'])?100:0)-(k(['s','arrowdown'])?100:0)];
+// ---- Send the joystick to the car ~15x per second (also acts as heartbeat) ----
+async function tick(){
+  if(busy) return;
+  busy=true;
+  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),500);
+  try{
+    const res=await fetch('/drive?x='+jx+'&y='+jy+'&s='+spd.value,{cache:'no-store',signal:ctl.signal});
+    const t=(await res.text()).split(',');   // "left,right"
+    $('motors').innerHTML='Left '+t[0]+' &nbsp;|&nbsp; Right '+t[1];
+    st.textContent='Connected'; st.className='status ok'; fails=0;
+  }catch(e){
+    if(++fails>2){ st.textContent='No response from car'; st.className='status'; }
+  }finally{ clearTimeout(timer); busy=false; }
 }
-
-// ---- Send drive command 20x per second (also acts as heartbeat) ----
-setInterval(()=>{
-  let x=jx, y=jy;
-  if(active===null && keys.size){ [x,y]=keyAxis(); if(y!==0) x=Math.round(x*0.6); }
-  send('D,'+x+','+y);
-},50);
+setInterval(tick,70);
 
 // ---- Controls ----
-$('spd').addEventListener('input',e=>{ $('spdv').textContent=e.target.value; send('S,'+e.target.value); });
-$('lights').addEventListener('click',()=>{ lights=!lights; $('lights').classList.toggle('on',lights); send('L,'+(lights?1:0)); });
-const horn=$('horn');
-horn.addEventListener('pointerdown',()=>{ horn.classList.add('on'); send('H,1'); });
-['pointerup','pointerleave','pointercancel'].forEach(t=>horn.addEventListener(t,()=>{ horn.classList.remove('on'); send('H,0'); }));
-function doStop(){ releaseJoy(); keys.clear(); send('X'); }
+spd.addEventListener('input',e=>{ $('spdv').textContent=e.target.value; });
+function doStop(){ releaseJoy(); fetch('/stop',{cache:'no-store'}).catch(()=>{}); }
 $('stop').addEventListener('pointerdown',doStop);
 
 // Stop if the page is hidden (screen locked, app switched)
-document.addEventListener('visibilitychange',()=>{ if(document.hidden){ doStop(); send('H,0'); } });
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) doStop(); });
 </script></body></html>
 )rawliteral";
 
-// ---------------- Command handling ----------------
-// Messages from the phone:
-//   D,x,y  drive (x,y in -100..100)     S,n  max speed % (30..100)
-//   L,0/1  headlights                   H,0/1 horn
-//   X      emergency stop
-void handleCommand(const char* msg) {
-  lastCmdMs = millis();
-  int a = 0, b = 0;
-  switch (msg[0]) {
-    case 'D':
-      if (sscanf(msg, "D,%d,%d", &a, &b) == 2 && brakeUntilMs == 0) setDrive(a, b);
-      break;
-    case 'S':
-      if (sscanf(msg, "S,%d", &a) == 1) maxDuty = map(constrain(a, 30, 100), 0, 100, 0, 255);
-      break;
-    case 'L':
-      digitalWrite(PIN_HEADLIGHTS, msg[2] == '1' ? HIGH : LOW);
-      break;
-    case 'H':
-      digitalWrite(PIN_HORN, msg[2] == '1' ? HIGH : LOW);
-      break;
-    case 'X':
-      emergencyStop();
-      break;
-  }
+// ---------------- HTTP handlers ----------------
+void handleRoot() {
+  http.send_P(200, "text/html", INDEX_HTML);
 }
 
-void onWsEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
-  switch (type) {
-    case WStype_CONNECTED:
-      clientCount++;
-      lastCmdMs = millis();
-      Serial.printf("Client %u connected\n", num);
-      break;
-    case WStype_DISCONNECTED:
-      if (clientCount > 0) clientCount--;
-      Serial.printf("Client %u disconnected\n", num);
-      stopAll();
-      digitalWrite(PIN_HORN, LOW);
-      break;
-    case WStype_TEXT: {
-      char buf[32];
-      size_t n = min(length, sizeof(buf) - 1);
-      memcpy(buf, payload, n);
-      buf[n] = '\0';
-      handleCommand(buf);
-      break;
-    }
-    default:
-      break;
+// /drive?x=..&y=..&s=..   x,y: -100..100   s: max speed % (30..100)
+// Replies "left,right" with the motor duty values (-255..255).
+void handleDrive() {
+  lastCmdMs = millis();
+  if (http.hasArg("s")) {
+    maxDuty = map(constrain(http.arg("s").toInt(), 30, 100), 0, 100, 0, 255);
   }
+  if (brakeUntilMs == 0) {
+    setDrive(http.arg("x").toInt(), http.arg("y").toInt());
+  }
+  char reply[24];
+  snprintf(reply, sizeof(reply), "%d,%d", leftMotor.target, rightMotor.target);
+  http.sendHeader("Cache-Control", "no-store");
+  http.send(200, "text/plain", reply);
+}
+
+void handleStop() {
+  lastCmdMs = millis();
+  emergencyStop();
+  http.send(200, "text/plain", "0,0");
 }
 
 // ---------------- Setup / loop ----------------
 void setup() {
   Serial.begin(115200);
 
-  int outputs[] = {PIN_IN1, PIN_IN2, PIN_IN3, PIN_IN4, PIN_STATUS_LED, PIN_HEADLIGHTS, PIN_HORN};
+  int outputs[] = {PIN_IN1, PIN_IN2, PIN_IN3, PIN_IN4, PIN_STATUS_LED};
   for (int p : outputs) {
     pinMode(p, OUTPUT);
     digitalWrite(p, LOW);
@@ -351,26 +321,29 @@ void setup() {
   WiFi.setSleep(false);            // lower, steadier latency
   Serial.printf("\nWi-Fi: %s  password: %s\nOpen http://%s\n",
                 AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
+  Serial.println("Type t + Enter in Serial Monitor to test the motors.");
 
-  http.on("/", []() { http.send_P(200, "text/html", INDEX_HTML); });
-  http.onNotFound([]() { http.send_P(200, "text/html", INDEX_HTML); });
+  http.on("/", handleRoot);
+  http.on("/drive", handleDrive);
+  http.on("/stop", handleStop);
+  http.onNotFound(handleRoot);
   http.begin();
-
-  ws.begin();
-  ws.onEvent(onWsEvent);
 }
 
 void loop() {
   http.handleClient();
-  ws.loop();
+
+  if (Serial.available()) {
+    char c = Serial.read();
+    if (c == 't' || c == 'T') motorTest();
+  }
 
   uint32_t now = millis();
 
-  // Failsafe: no command recently -> stop and silence the horn
+  // Failsafe: no command recently -> stop
   bool timedOut = (now - lastCmdMs > FAILSAFE_MS);
   if (timedOut && !failsafeActive) {
     stopAll();
-    digitalWrite(PIN_HORN, LOW);
     Serial.println("Failsafe: no signal, stopping");
   }
   failsafeActive = timedOut;
@@ -389,6 +362,6 @@ void loop() {
     rampMotor(rightMotor);
   }
 
-  // Status LED: solid = phone connected, blinking = waiting
-  digitalWrite(PIN_STATUS_LED, clientCount > 0 ? HIGH : ((now / 500) % 2));
+  // Status LED: solid = phone is sending commands, blinking = waiting
+  digitalWrite(PIN_STATUS_LED, !timedOut ? HIGH : ((now / 500) % 2));
 }

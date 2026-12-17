@@ -1,16 +1,17 @@
 # ESP32 Mobile-Controlled Car
 
-A 4WD (or 2WD) robot car driven from your phone's browser. The ESP32 DevKit V1 creates its own Wi-Fi hotspot and serves a control page with a touch joystick, speed slider, headlights, horn and an emergency STOP. You don't need to install an app or have a router.
+A 4WD (or 2WD) robot car driven from your phone's browser. The ESP32 DevKit V1 creates its own Wi-Fi hotspot and serves a control page with a touch joystick, a speed slider and an emergency STOP. You don't need to install an app, a router or any extra Arduino library.
 
 ```
  Phone (browser)  ──Wi-Fi──►  ESP32 DevKit V1  ──PWM + direction──►  L298N  ──►  DC gear motors
-  joystick page    WebSocket   (hotspot 192.168.4.1)                 motor driver
+  joystick page    HTTP        (hotspot 192.168.4.1)                 motor driver
 ```
 
 ## How it works
 
 - The phone connects to the `ESP32-Car` hotspot and opens `http://192.168.4.1`.
-- The page sends `D,x,y` joystick commands 20 times a second over a WebSocket (port 81), so latency stays low.
+- The page sends the joystick position about 15 times a second as small web requests (`/drive?x=..&y=..`) to the same address the page came from.
+- The car replies with the left and right motor values, which the page shows under the status, so you can see that commands are arriving.
 - The ESP32 mixes the joystick into left and right wheel speeds ("arcade drive"), so you can steer while moving and spin in place.
 - **Failsafe:** if no command arrives for 600 ms (out of range, phone locked, browser closed), the car stops.
 - **Ramping:** speed changes are smoothed. This protects the plastic gearboxes and avoids current spikes that can reset the ESP32.
@@ -36,9 +37,6 @@ This list is for the **4-wheel (4WD)** build: four motors, with the two on each 
 | 13 | Zip ties, double-sided foam tape, M3 screws/standoffs | 1 set | Mount the ESP32, L298N and battery on the top plate | 50–80 |
 | 14 | Micro-USB **data** cable | 1 | For programming. Some cables are charge-only and won't work. | — |
 | 15 | 18650 charger | 1 | Never charge Li-ion without a proper charger | 200–400 |
-| *Optional* | White LEDs + 220 Ω resistors | 2 | Headlights | 10 |
-| *Optional* | Active buzzer (3.3–5 V) + BC547/2N2222 + 1 kΩ | 1 | Horn | 20 |
-| *Optional* | Mini breadboard (170-point) | 1 | Neat place for the LEDs and buzzer | 30 |
 
 **Estimated total:** about ₹2,000–3,000 (without the charger).
 
@@ -84,13 +82,7 @@ All six motor pins are on the same side of the DevKit V1 header, which keeps wir
 - **Don't plug in USB while the battery is on** unless you remove the 5V→VIN wire. Otherwise two supplies fight each other.
 - If a motor spins the wrong way, swap its two wires or set `LEFT_INVERT` / `RIGHT_INVERT = true` in the code.
 
-### Optional extras
-
-| Part | ESP32 pin |
-|------|-----------|
-| Headlight LED(s) (+ 220 Ω each) | GPIO4 |
-| Buzzer (via NPN transistor: GPIO23 → 1 kΩ → base, buzzer between 5 V and collector, emitter to GND) | GPIO23 |
-| Status LED | GPIO2 (on-board): blinks while waiting, solid when a phone is connected |
+The on-board blue LED (GPIO2) needs no wiring. It blinks while waiting and stays on while the phone is sending commands.
 
 ## Software setup
 
@@ -98,11 +90,10 @@ All six motor pins are on the same side of the DevKit V1 header, which keeps wir
 2. Add the ESP32 boards URL: *File → Preferences → Additional Board Manager URLs*:
    `https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json`
    Then *Tools → Board → Boards Manager →* install **esp32 by Espressif** (2.x or 3.x both work).
-3. *Sketch → Include Library → Manage Libraries →* install **WebSockets** by **Markus Sattler**.
-4. Open `esp32_mobile_car.ino` and change `AP_SSID` / `AP_PASS` if you like (password must be 8+ characters).
-5. Select **Tools → Board → ESP32 Dev Module** and your COM port, then click **Upload**.
+3. Open `esp32_mobile_car.ino` and change `AP_SSID` / `AP_PASS` if you like (password must be 8+ characters).
+4. Select **Tools → Board → ESP32 Dev Module** and your COM port, then click **Upload**.
    If it hangs at `Connecting....`, hold the **BOOT** button until the upload starts.
-6. Open the Serial Monitor at **115200** baud to see the IP address and connection messages.
+5. Open the Serial Monitor at **115200** baud to see the IP address and connection messages.
 
 ## Driving
 
@@ -110,8 +101,26 @@ All six motor pins are on the same side of the DevKit V1 header, which keeps wir
 2. On your phone, join the Wi-Fi **ESP32-Car** (password `drive1234`).
    Android may say *"No internet"*: choose **Stay connected / Keep Wi-Fi**. Turning off mobile data helps if the page won't load.
 3. Open **http://192.168.4.1** and turn the phone to landscape.
-4. Drag the joystick to drive, use the slider to set the top speed, and use the Lights, Horn and STOP buttons.
-   On a laptop, use **WASD / arrow keys**; **Space** stops the car.
+4. Hold and drag the joystick to drive. The car only moves while your finger is on the joystick. Use the slider to set the top speed, and **STOP** to brake.
+
+## Car doesn't move? Find the problem in 3 steps
+
+**1. Look at the status on the phone page.**
+- **"No response from car"**: the phone isn't reaching the ESP32. Check the phone is still on the `ESP32-Car` Wi-Fi, turn off mobile data, and reload `http://192.168.4.1`.
+- **"Connected"**: Wi-Fi is fine. Go to step 2.
+
+**2. Push the joystick up and watch "Left / Right".**
+- **The numbers change** (e.g. `Left 204 | Right 204`) but the wheels don't turn: the ESP32 is sending the right signals, so the problem is wiring or power. Go to step 3.
+- **The numbers stay at 0**: make sure you're holding and dragging the knob, not just tapping.
+
+**3. Test the motors without the phone.** Connect USB with the battery switch **ON** and the ESP32's VIN wire unplugged (so USB and the buck converter aren't both powering it). Open Serial Monitor at 115200 baud, type `t` and press Enter. Each side should spin forward and then backward for 1 second.
+- **Nothing spins:** check these, most likely first:
+  1. **The ENA and ENB jumper caps are removed**, and the D32 and D13 wires go to the ENA/ENB pins nearest the board edge.
+  2. **ESP32 GND is connected to L298N GND.** Without a shared ground, the L298N never sees the signals.
+  3. **The battery is charged and the switch is on.** With a multimeter, L298N +12V to GND should read 7–8.4 V.
+  4. **The motor wires are tight** in OUT1/OUT2 and OUT3/OUT4.
+- **The wheels hum but don't turn:** raise `MIN_DUTY` (try 130) and move the speed slider to 100%.
+- **Only one side spins:** check that side's ENx and INx wires.
 
 ## Tuning and troubleshooting
 
@@ -121,7 +130,7 @@ All six motor pins are on the same side of the DevKit V1 header, which keeps wir
 | ESP32 resets/reboots when the motors start | Brown-out: add the 1000 µF capacitor, use fresh or charged cells, or power the ESP32 from a separate buck converter. Also lower `RAMP_UP`. |
 | Car doesn't drive straight | Motors are never identical. Scale one side down slightly in `setDrive()` (e.g. `r = r * 95 / 100`), or add wheel encoders (see upgrades). |
 | Turning is too twitchy | Lower the speed slider, or scale `x` in `setDrive()` (e.g. `x = x * 60 / 100`). |
-| Page loads but "Disconnected" | Make sure you opened `http://` (not `https://`) and that the phone is still on the car's Wi-Fi. |
+| Page loads but says "No response from car" | Make sure you opened `http://` (not `https://`), the phone is still on the car's Wi-Fi, and mobile data is off. |
 | One motor doesn't move | Check the ENA/ENB jumper caps are removed and the wires go to the right GPIOs. Make sure GND is common. |
 | Whining noise from motors | Normal at 1 kHz PWM on an L298N. With a TB6612FNG, set `PWM_FREQ = 20000` for silent drive. |
 
